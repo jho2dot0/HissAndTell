@@ -1,0 +1,11 @@
+# Allowlist: this repo exists to feed Greasy Fork, so ignore everything
+# and track only what Greasy Fork reads.
+*
+
+# The userscript itself (Greasy Fork "sync from URL")
+!HissAndTell.user.js
+
+# The listing page / changelog (Greasy Fork "additional info" sync)
+!GREASYFORK.md
+
+!.gitignore
