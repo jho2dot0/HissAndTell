@@ -184,6 +184,14 @@ If MeowStreets staff ever ask for something to be changed, it will be.
 
 ## 📝 Changelog
 
+**1.2.0**
+- **New city timers & alerts (all toggleable in Crow Settings):** Education course completion & idle-seat reminders, Feline Bank CD maturity, Purrfessions shifts, Heists, Jail/Vet release, active Bounty warnings, direct Trades waiting on you, and opt-in alerts for unread Meowl mail and claimable Contracts / unspent Merits.
+- **Pause full-bar alerts while locked up:** New toggle (on by default) to silence Energy/Nerve full warnings while you're in Purrgatory or at the Vet.
+- **City status HUD pills & sidebar attention dots:** Optional HUD bar pills (toggleable under Crow Settings › Layout) and left-menu dots for Education, Bank CDs, Shifts, Heists, Contracts, Merits, Trades, Meowl, and active Bounties.
+- **Server-accurate daily tallies & live Trading fees:** Daily consumable counts and caps now sync directly from the game's `usedToday` and `rules`, and both Trading profit calculators pull your live fee rate with an **Anon** listing fee toggle.
+- **Stocks & Gym updates:** Passively captures `/api/stocks/chart` history for stock sparklines and highs/lows, shows stock perk settle countdowns (`perkStartsAt`), and surfaces secondary gym stat bonuses (`gym.also`) on the Cat Tree and Gym/Crime tab.
+- **Directory tags & shortcuts:** Player dossier tags now show up on `/hiss-list` and `/purrgatory` in addition to `/players`, and default keyboard shortcuts now include Education (`E`), Bank (`B`), Heists (`J`), Hiss List (`L`), Meowl (`I`), Merits (`R`), and Pier Nine (`N`).
+
 **1.1.5**
 - Fixed in-page panels (Gym & Stat Advisor on `/cat-tree`, Crime Readiness on `/crimes`, Stock Perks on `/claw-street-ex`, and Whiskers cost-per-stat badges) disappearing after navigating until you refreshed the page, following MeowStreets' delta state update (`X-Meow-Have` / `_h`) and lazy-loaded pages.
 - Fixed the Trading Profit Calculator on `/trading` and the SHAT Dossier box on player profiles (`/cat/<id>`), which had stopped appearing after layout updates on those pages.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hiss and Tell — MeowStreets Helper (SHAT Edition)
 // @namespace    shat.hiss-and-tell
-// @version      1.1.5
+// @version      1.2.0
 // @description  Tactical HUD, Timers, Market Analytics, Gym & Crime Advisor, Crew Monitor, and Player Dossier for MeowStreets. Reads the game and changes how it looks; never takes game actions for you. Styled in the SHAT (Shiny Hoard Avian Team) brand palette.
 // @author       SHAT — Shiny Hoard Avian Team
 // @license      MIT
@@ -96,6 +96,7 @@
     uiProfile: '', // '' | 'essentials' | 'power'
     inPageEnhancements: true, // Advisor panels & badges inside game pages
     hudShowVitals: true, // Energy / Nerve / Happy / Net Worth pills in the HUD (full and phone layouts)
+    hudShowCityStatus: true, // Extra HUD pills when Education, Bank CD, Jail/Vet, or Bounty need attention
     expandedBanners: {}, // Compact layout: which in-page panels the player opened
     hintsSeen: {}, // One-time explainer lines already shown
 
@@ -121,6 +122,15 @@
     crewChainWarnSeconds: 120,
     chainWarnOnlyDayBest: true, // Once today's longest chain has died, a shorter chain isn't worth saving
     alertCrewJobDone: true,
+    alertEducationReady: true,
+    alertBankDepositReady: true,
+    alertShiftHeistReady: true,
+    alertJailVetRelease: true,
+    muteOverflowWhenLocked: true, // Pause Energy/Nerve full alerts while in Purrgatory or at the Vet
+    alertBountyOnMe: true,
+    alertTradeNeedsYou: true,
+    alertMeowlUnread: false, // Opt-in: fires when unread Meowl mail arrives
+    alertContractsMerits: false, // Opt-in: fires when contracts are ready to collect or merits are unspent
     alertMewsUnread: false, // Off by default: fires on every new feed event, very noisy
     settingsRev: 3,
     sidebarAttentionMarkers: true, // Dot on left-menu links whose page has something ready
@@ -153,6 +163,13 @@
       f: '/cat-cafe',
       o: '/companion',
       m: '/mews',
+      e: '/education',
+      b: '/feline-bank',
+      j: '/heists',
+      l: '/hiss-list',
+      i: '/meowl',
+      r: '/merits',
+      n: '/pier-nine',
       h: '__toggle_drawer__'
     },
 
@@ -168,10 +185,19 @@
     { key: 'alertCafeReady', label: 'Cat Café ready', hint: 'Pet / brush timers — once per timer' },
     { key: 'alertCompanionReady', label: 'Companion ready', hint: 'Companion care timers — once per timer' },
     { key: 'alertCrewJobDone', label: 'Crew job returned', hint: 'Once per crew job' },
+    { key: 'alertEducationReady', label: 'Education course finished', hint: 'Once when your enrolled course completes' },
+    { key: 'alertBankDepositReady', label: 'Bank deposit matured', hint: 'Once when a Feline Bank CD matures' },
+    { key: 'alertShiftHeistReady', label: 'Shift & Heist finished', hint: 'Once when a Purrfessions shift or Heist completes' },
+    { key: 'alertJailVetRelease', label: 'Jail / Vet release', hint: 'Once when your Purrgatory or Vet timer ends' },
+    { key: 'muteOverflowWhenLocked', label: 'Pause full-bar alerts in jail/vet', hint: 'Mute Energy & Nerve full warnings while you cannot spend them in Purrgatory or at the Vet' },
+    { key: 'alertBountyOnMe', label: 'Bounty placed on your head', hint: 'High-priority warning when a bounty is active on you' },
+    { key: 'alertTradeNeedsYou', label: 'Direct trade needs your action', hint: 'When a trade offer is waiting for your reply or accept' },
     { key: 'alertCrewChain', label: 'Crew chain dying / milestone', hint: 'Chain about to expire or near a milestone' },
     { key: 'chainWarnOnlyDayBest', label: 'Only warn if it\'s today\'s longest chain', hint: 'After today\'s longest chain has died, skip the "dying" warning for a shorter chain until it is halfway to the next milestone your crew can still earn today, or passes today\'s best' },
     { key: 'alertBarOverflow', label: 'Energy / Nerve / Happy full', hint: 'Near-full warning, then every 30 min while a bar stays full' },
     { key: 'alertPriceDrops', label: 'Shop bargains & price targets', hint: 'Re-fires when an item hits a new low price' },
+    { key: 'alertContractsMerits', label: 'Contracts claimable / merits unspent', hint: 'Opt-in reminder when daily/weekly contracts can be collected or merits are unspent' },
+    { key: 'alertMeowlUnread', label: 'Unread Meowl mail', hint: 'Opt-in alert when unread Meowl messages arrive' },
     { key: 'alertMewsUnread', label: 'Mews events (noisy)', hint: 'Fires for every new event in your Mews feed' }
   ];
 
@@ -1057,6 +1083,78 @@
     }, 250);
   }
 
+  // Server-authoritative daily cap for a consumable (from state.rules) with local fallback
+  function getServerDailyCap(itemId, st = HAT.gameState) {
+    const rules = st && st.rules && typeof st.rules === 'object' ? st.rules : null;
+    if (rules) {
+      if (Array.isArray(rules.dailyCapExempt) && rules.dailyCapExempt.includes(itemId)) return 0;
+      if (rules.dailyCapFor && rules.dailyCapFor[itemId] != null) return Number(rules.dailyCapFor[itemId]) || 0;
+      if (rules.dailyConsumableCap != null) return Number(rules.dailyConsumableCap) || 0;
+    }
+    return HAT.settings.dailyCaps[itemId] || null;
+  }
+
+  // Live Trading market fees from state.modifiers / state.anonListing (with sensible fallbacks)
+  function getTradingFeeConfig(st = HAT.gameState) {
+    const rawStd = Number(st?.modifiers?.feeRate);
+    const standardPct = Number.isFinite(rawStd) && rawStd > 0
+      ? +(rawStd * 100).toFixed(2)
+      : Number(HAT.settings.tradingFeePercent || 2);
+    const rawAnonList = Number(st?.anonListing?.listRate);
+    const rawAnonSale = Number(st?.anonListing?.saleRate);
+    const anonListPct = Number.isFinite(rawAnonList) && rawAnonList >= 0 ? +(rawAnonList * 100).toFixed(2) : 2;
+    const anonSalePct = Number.isFinite(rawAnonSale) && rawAnonSale >= 0 ? +(rawAnonSale * 100).toFixed(2) : 8;
+    const anonTotalPct = +(anonListPct + anonSalePct).toFixed(2);
+    return { standardPct, anonListPct, anonSalePct, anonTotalPct };
+  }
+
+  // Ingest /api/stocks/chart?range=... ({ points: { [companyId]: [[ts, price], ...] } })
+  function ingestStocksChart(data) {
+    if (!data || !data.points || typeof data.points !== 'object') return;
+    reloadSharedRecorders();
+    let changed = false;
+    for (const [coId, rawPts] of Object.entries(data.points)) {
+      if (!coId || !Array.isArray(rawPts) || rawPts.length === 0) continue;
+      if (!HAT.stockHistory[coId]) {
+        HAT.stockHistory[coId] = { high: 0, low: 0, points: [] };
+      }
+      const entry = HAT.stockHistory[coId];
+      const byTs = new Map();
+      for (const p of (entry.points || [])) {
+        if (p && Number(p.v) > 0) byTs.set(Number(p.t), Number(p.v));
+      }
+      for (const pair of rawPts) {
+        if (!Array.isArray(pair) || pair.length < 2) continue;
+        const t = Number(pair[0]);
+        const v = Number(pair[1]);
+        if (!Number.isFinite(t) || !Number.isFinite(v) || v <= 0) continue;
+        byTs.set(t, v);
+        if (!entry.high || v > entry.high) entry.high = v;
+        if (!entry.low || v < entry.low) entry.low = v;
+      }
+      const sorted = Array.from(byTs.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([t, v]) => ({ t, v }));
+      if (sorted.length > 60) {
+        // Keep up to 60 evenly spaced points (always preserving the earliest & latest)
+        const step = (sorted.length - 1) / 59;
+        const sampled = [];
+        for (let i = 0; i < 60; i++) sampled.push(sorted[Math.round(i * step)]);
+        entry.points = sampled;
+      } else {
+        entry.points = sorted;
+      }
+      changed = true;
+    }
+    if (changed) {
+      saveJson(STORAGE_KEYS.STOCK_HISTORY, HAT.stockHistory);
+      try {
+        refreshAllUI(true);
+        applyPageEnhancements();
+      } catch (e) { /* UI not mounted yet */ }
+    }
+  }
+
   function ingestGameState(rawState, source = 'fetch') {
     if (!rawState || typeof rawState !== 'object') return;
     // Some action responses wrap state inside `.state`
@@ -1085,14 +1183,27 @@
     ensureDailyTalliesDate();
     trackCrewChainDayBest(stateObj, now);
 
-    // 1. Sync usedUp daily status
-    if (Array.isArray(stateObj.usedUp)) {
-      for (const itemId of stateObj.usedUp) {
-        const cap = HAT.settings.dailyCaps[itemId] || 10;
-        if ((HAT.dailyTallies.counts[itemId] || 0) < cap) {
-          HAT.dailyTallies.counts[itemId] = cap;
+    // 1. Sync server-authoritative usedToday & usedUp daily status
+    let talliesChanged = false;
+    if (stateObj.usedToday && typeof stateObj.usedToday === 'object') {
+      for (const [itemId, count] of Object.entries(stateObj.usedToday)) {
+        const n = Math.max(0, Number(count) || 0);
+        if (HAT.dailyTallies.counts[itemId] !== n) {
+          HAT.dailyTallies.counts[itemId] = n;
+          talliesChanged = true;
         }
       }
+    }
+    if (Array.isArray(stateObj.usedUp)) {
+      for (const itemId of stateObj.usedUp) {
+        const cap = getServerDailyCap(itemId, stateObj) || HAT.settings.dailyCaps[itemId] || 10;
+        if (cap > 0 && (HAT.dailyTallies.counts[itemId] || 0) < cap) {
+          HAT.dailyTallies.counts[itemId] = cap;
+          talliesChanged = true;
+        }
+      }
+    }
+    if (talliesChanged) {
       saveJson(STORAGE_KEYS.DAILY_TALLIES, HAT.dailyTallies);
     }
 
@@ -1346,7 +1457,13 @@
       cafe: [],
       companion: [],
       chains: [],
-      crewJobs: []
+      crewJobs: [],
+      education: null,
+      deposits: [],
+      shift: null,
+      heist: null,
+      lockout: { inJail: false, jailUntil: 0, jailRemainingMs: 0, inVet: false, vetUntil: 0, vetRemainingMs: 0, locked: false },
+      inbox: { bountyOnMe: 0, tradesNeedingYou: [], meowlUnread: 0, meritsAvailable: 0, contractsReady: 0, contractsCollected: 0, contractsCap: 0 }
     };
     if (!st) return result;
 
@@ -1367,6 +1484,8 @@
       const qty = getInventoryQty(id, st);
       const usedUp = Array.isArray(st.usedUp) && st.usedUp.includes(id);
       if (watchedItems.includes(id) || expires > now) {
+        const serverUsed = st.usedToday && st.usedToday[id] != null ? Number(st.usedToday[id]) : null;
+        const dailyCap = getServerDailyCap(id, st);
         result.consumables.push({
           id,
           name: ITEM_LABELS[id] || (getItemMeta(id, st)?.name) || id,
@@ -1375,8 +1494,8 @@
           ready: expires <= now && !usedUp,
           usedUp,
           qty,
-          dailyCount: HAT.dailyTallies.counts[id] || 0,
-          dailyCap: HAT.settings.dailyCaps[id] || null
+          dailyCount: serverUsed !== null && !isNaN(serverUsed) ? serverUsed : (HAT.dailyTallies.counts[id] || 0),
+          dailyCap: dailyCap > 0 ? dailyCap : null
         });
       }
     }
@@ -1563,6 +1682,123 @@
       });
     }
 
+    // 7. Education Course Timer & Idle-Seat Detection
+    if (Array.isArray(st.courses) && st.courses.length > 0) {
+      const studying = st.courses.find(c => c && c.status === 'studying') || null;
+      const anyAvailable = st.courses.some(c => c && (c.status === 'available' || c.status === 'open'));
+      if (studying) {
+        const exp = Number(studying.ends_at || 0);
+        result.education = {
+          active: true,
+          idle: false,
+          id: studying.id,
+          name: studying.name || 'Education Course',
+          expires: exp,
+          remainingMs: Math.max(0, exp - now),
+          ready: exp > 0 && exp <= now,
+          linkPath: '/education'
+        };
+      } else {
+        result.education = {
+          active: false,
+          idle: anyAvailable,
+          id: '',
+          name: anyAvailable ? 'No course enrolled' : 'All courses complete',
+          expires: 0,
+          remainingMs: 0,
+          ready: false,
+          linkPath: '/education'
+        };
+      }
+    }
+
+    // 8. Feline Bank Open Deposits (CD Maturity)
+    if (Array.isArray(st.deposits)) {
+      for (const dep of st.deposits) {
+        if (!dep || dep.status !== 'open') continue;
+        const exp = Number(dep.ends_at || 0);
+        if (exp <= 0) continue;
+        result.deposits.push({
+          id: String(dep.id || exp),
+          amount: Number(dep.amount || 0),
+          rate: Number(dep.rate || 0),
+          expires: exp,
+          remainingMs: Math.max(0, exp - now),
+          ready: exp <= now,
+          linkPath: '/feline-bank'
+        });
+      }
+      result.deposits.sort((a, b) => a.expires - b.expires);
+    }
+
+    // 9. Purrfessions Shift Timer
+    if (st.shift && Number(st.shift.ends_at || 0) > 0 && !st.shift.claimed) {
+      const exp = Number(st.shift.ends_at);
+      const jobObj = Array.isArray(st.jobs) ? st.jobs.find(j => j && j.id === st.shift.job) : null;
+      result.shift = {
+        id: String(st.shift.id || st.shift.started_at || exp),
+        name: jobObj?.name || st.shift.job || 'Purrfessions Shift',
+        pay: Number(st.shift.pay || 0),
+        expires: exp,
+        remainingMs: Math.max(0, exp - now),
+        ready: exp <= now,
+        linkPath: '/purrfessions'
+      };
+    }
+
+    // 10. Running Heist Timer
+    if (Array.isArray(st.heists)) {
+      const activeHeist = st.heists.find(h => h && (h.id === st.activeHeistId || h.status === 'running') && Number(h.ends_at || 0) > 0) || null;
+      if (activeHeist) {
+        const exp = Number(activeHeist.ends_at);
+        result.heist = {
+          id: String(activeHeist.id || exp),
+          name: activeHeist.name || `Heist #${activeHeist.id || ''}`.trim(),
+          expires: exp,
+          remainingMs: Math.max(0, exp - now),
+          ready: exp <= now,
+          linkPath: '/heists'
+        };
+      }
+    }
+
+    // 11. Jail (Purrgatory) & Vet Lockout Timers
+    const jailUntil = Number(st.player?.jail_until || 0);
+    const vetUntil = Number(st.player?.hospital_until || 0);
+    const inJail = jailUntil > now;
+    const inVet = vetUntil > now;
+    result.lockout = {
+      inJail,
+      jailUntil,
+      jailRemainingMs: Math.max(0, jailUntil - now),
+      inVet,
+      vetUntil,
+      vetRemainingMs: Math.max(0, vetUntil - now),
+      locked: inJail || inVet
+    };
+
+    // 12. Actionable Inbox & Status (Bounty, Direct Trades, Meowl, Merits, Claimable Contracts)
+    const contracts = Array.isArray(st.contracts) ? st.contracts : [];
+    const contractCap = Number(st.contractClaimCap) || contracts.length;
+    const contractCollected = contracts.filter(c => c && c.claimed).length;
+    const dailyReady = contractCollected < contractCap
+      ? contracts.filter(c => c && !c.claimed && Number(c.progress || 0) >= Number(c.target || 1)).length
+      : 0;
+    const weeklies = Array.isArray(st.weeklies) ? st.weeklies : (st.weekly ? [st.weekly] : []);
+    const weeklyReady = weeklies.filter(w => w && !w.claimed && Number(w.progress || 0) >= Number(w.target || 1)).length;
+    const contractsReady = Math.min(Math.max(0, contractCap - contractCollected), dailyReady) + weeklyReady;
+    const tradesNeedingYou = Array.isArray(st.trades) ? st.trades.filter(t => t && t.needsYou) : [];
+
+    result.inbox = {
+      bountyOnMe: Math.max(0, Number(st.bountyOnMe || 0)),
+      tradesNeedingYou,
+      meowlUnread: Math.max(0, Number(st.meowlUnread || 0)),
+      meritsAvailable: Math.max(0, Number(st.merits?.available || 0)),
+      contractsReady,
+      contractsCollected: contractCollected,
+      contractsCap: contractCap
+    };
+
     return result;
   }
 
@@ -1627,14 +1863,17 @@
     const shopBought = Number(st?.shopBought || 0);
     const shopLimit = Number(st?.shopLimit || 50);
     const usedUp = Array.isArray(st?.usedUp) ? st.usedUp : [];
-    const tunaCount = HAT.dailyTallies.counts.tuna || 0;
-    const catnipCount = HAT.dailyTallies.counts.catnip || 0;
+    const timers = getUnifiedTimers(st);
+    const tunaCount = st?.usedToday?.tuna != null ? Number(st.usedToday.tuna) : (HAT.dailyTallies.counts.tuna || 0);
+    const catnipCount = st?.usedToday?.catnip != null ? Number(st.usedToday.catnip) : (HAT.dailyTallies.counts.catnip || 0);
+    const tunaCap = getServerDailyCap('tuna', st) || HAT.settings.dailyCaps.tuna || 10;
+    const catnipCap = getServerDailyCap('catnip', st) || HAT.settings.dailyCaps.catnip || 10;
     const cafePetOnCd = Number(st?.cafe?.pet?.readyAt || 0) > now;
     const cafeBrushOnCd = Number(st?.cafe?.brush?.readyAt || 0) > now;
     const compFed = Boolean(st?.companion?.fed && !st?.companion?.hungry);
     const compGroomed = Boolean(st?.companion?.groomed || Number(st?.companion?.groomAt || 0) > now);
     const shiftClaimed = Boolean(st?.shift && (st.shift.claimed || Number(st.shift.ends_at || 0) > now));
-    const contractsDone = Array.isArray(st?.contracts) && st.contracts.length > 0 && st.contracts.every(c => c.claimed || c.done || c.completed);
+    const contractsDone = timers.inbox.contractsCap > 0 && timers.inbox.contractsCollected >= timers.inbox.contractsCap;
 
     const chores = [
       {
@@ -1646,15 +1885,15 @@
       },
       {
         id: 'tuna_daily',
-        label: `Premium Tuna Tally (${tunaCount}/${HAT.settings.dailyCaps.tuna || 10})`,
-        done: usedUp.includes('tuna') || tunaCount >= (HAT.settings.dailyCaps.tuna || 10),
+        label: `Premium Tuna Tally (${tunaCount}/${tunaCap})`,
+        done: usedUp.includes('tuna') || (tunaCap > 0 && tunaCount >= tunaCap),
         progress: usedUp.includes('tuna') ? 'Capped' : `${tunaCount} used`,
         linkPath: '/purrse'
       },
       {
         id: 'catnip_daily',
-        label: `Catnip Tea Tally (${catnipCount}/${HAT.settings.dailyCaps.catnip || 10})`,
-        done: usedUp.includes('catnip') || catnipCount >= (HAT.settings.dailyCaps.catnip || 10),
+        label: `Catnip Tea Tally (${catnipCount}/${catnipCap})`,
+        done: usedUp.includes('catnip') || (catnipCap > 0 && catnipCount >= catnipCap),
         progress: usedUp.includes('catnip') ? 'Capped' : `${catnipCount} used`,
         linkPath: '/purrse'
       },
@@ -1674,18 +1913,25 @@
       },
       {
         id: 'daily_contracts',
-        label: `Daily Street Contracts`,
+        label: `Daily Street Contracts (${timers.inbox.contractsCollected}/${timers.inbox.contractsCap || 0})`,
         done: contractsDone,
-        progress: contractsDone ? 'Complete ✓' : 'In Progress',
+        progress: contractsDone ? 'Complete ✓' : (timers.inbox.contractsReady > 0 ? `${timers.inbox.contractsReady} Ready!` : 'In Progress'),
         linkPath: '/contracts'
       },
       {
         id: 'purrfession_shift',
         label: `Purrfessions Shift / Wages`,
         done: shiftClaimed,
-        progress: shiftClaimed ? 'Active/Claimed ✓' : 'Check Shift',
+        progress: timers.shift && timers.shift.ready ? 'Collect Wages!' : (shiftClaimed ? 'Active/Claimed ✓' : 'Check Shift'),
         linkPath: '/purrfessions'
-      }
+      },
+      ...(timers.education ? [{
+        id: 'education_seat',
+        label: `Education Enrollment`,
+        done: !timers.education.idle && !timers.education.ready,
+        progress: timers.education.ready ? 'Course Done!' : (timers.education.active ? `${fmtDuration(timers.education.remainingMs)} left` : (timers.education.idle ? 'Idle Seat!' : 'All Done ✓')),
+        linkPath: '/education'
+      }] : [])
     ];
 
     return { resetAt, msToReset, chores };
@@ -1814,7 +2060,8 @@
     }
 
     // 4. Full-Bar Overflow Warnings (Energy, Nerve, Happiness)
-    if (HAT.settings.alertBarOverflow) {
+    const overflowMuted = HAT.settings.muteOverflowWhenLocked !== false && timers.lockout.locked;
+    if (HAT.settings.alertBarOverflow && !overflowMuted) {
       const leadMs = Math.max(1, Number(HAT.settings.barOverflowLeadMinutes || 5)) * 60000;
       const barConfigs = [
         { key: 'energy', name: 'Energy', link: '/cat-tree', action: 'Train at Cat Tree' },
@@ -1910,6 +2157,191 @@
         }
       }
     }
+
+    // 7. Education Course Completion
+    if (HAT.settings.alertEducationReady && timers.education && timers.education.expires > 0) {
+      const ed = timers.education;
+      const watchKey = `watch_edu_${ed.id}_${ed.expires}`;
+      if (ed.expires > now) {
+        armWatch(watchKey, ed.expires);
+      } else if (consumeWatch(watchKey)) {
+        triggerAlert({
+          dedupeKey: `edu_done_${ed.id}_${ed.expires}`,
+          title: `🎓 Course Finished: ${ed.name}`,
+          body: `${ed.name} is complete! Enroll in your next course so study time isn't wasted.`,
+          category: 'timer',
+          severity: 'emerald',
+          linkPath: '/education',
+          linkLabel: 'Open Education',
+          dueAt: ed.expires
+        });
+      }
+    }
+
+    // 8. Feline Bank Deposit Maturity
+    if (HAT.settings.alertBankDepositReady) {
+      for (const dep of timers.deposits) {
+        const watchKey = `watch_dep_${dep.id}_${dep.expires}`;
+        if (dep.expires > now) {
+          armWatch(watchKey, dep.expires);
+        } else if (consumeWatch(watchKey)) {
+          triggerAlert({
+            dedupeKey: `dep_done_${dep.id}_${dep.expires}`,
+            title: `🏦 Bank Deposit Matured (${fmtMoney(dep.amount)})`,
+            body: `Your ${fmtMoney(dep.amount)} Feline Bank deposit has matured! Reinvest or collect your payout.`,
+            category: 'timer',
+            severity: 'gold',
+            linkPath: '/feline-bank',
+            linkLabel: 'Open Feline Bank',
+            dueAt: dep.expires
+          });
+        }
+      }
+    }
+
+    // 9. Purrfessions Shift & Heists Completion
+    if (HAT.settings.alertShiftHeistReady) {
+      if (timers.shift && timers.shift.expires > 0) {
+        const sh = timers.shift;
+        const watchKey = `watch_shift_${sh.id}_${sh.expires}`;
+        if (sh.expires > now) {
+          armWatch(watchKey, sh.expires);
+        } else if (consumeWatch(watchKey)) {
+          triggerAlert({
+            dedupeKey: `shift_done_${sh.id}_${sh.expires}`,
+            title: `💼 Shift Finished: ${sh.name}`,
+            body: `Your shift has ended${sh.pay ? ` (${fmtMoney(sh.pay)} wages waiting)` : ''}!`,
+            category: 'timer',
+            severity: 'emerald',
+            linkPath: '/purrfessions',
+            linkLabel: 'Collect Wages',
+            dueAt: sh.expires
+          });
+        }
+      }
+      if (timers.heist && timers.heist.expires > 0) {
+        const hs = timers.heist;
+        const watchKey = `watch_heist_${hs.id}_${hs.expires}`;
+        if (hs.expires > now) {
+          armWatch(watchKey, hs.expires);
+        } else if (consumeWatch(watchKey)) {
+          triggerAlert({
+            dedupeKey: `heist_done_${hs.id}_${hs.expires}`,
+            title: `🎭 Heist Finished: ${hs.name}`,
+            body: `${hs.name} has wrapped up! Check Heists for the outcome.`,
+            category: 'timer',
+            severity: 'gold',
+            linkPath: '/heists',
+            linkLabel: 'Open Heists',
+            dueAt: hs.expires
+          });
+        }
+      }
+    }
+
+    // 10. Jail / Vet Release Alerts
+    if (HAT.settings.alertJailVetRelease) {
+      const lk = timers.lockout;
+      if (lk.jailUntil > 0) {
+        const watchKey = `watch_jail_${lk.jailUntil}`;
+        if (lk.jailUntil > now) armWatch(watchKey, lk.jailUntil);
+        else if (consumeWatch(watchKey)) {
+          triggerAlert({
+            dedupeKey: `jail_free_${lk.jailUntil}`,
+            title: `🔓 Free from Purrgatory!`,
+            body: `Your jail sentence has ended — you're back on the streets.`,
+            category: 'timer',
+            severity: 'emerald',
+            linkPath: '/',
+            linkLabel: 'Back to City',
+            dueAt: lk.jailUntil
+          });
+        }
+      }
+      if (lk.vetUntil > 0) {
+        const watchKey = `watch_vet_${lk.vetUntil}`;
+        if (lk.vetUntil > now) armWatch(watchKey, lk.vetUntil);
+        else if (consumeWatch(watchKey)) {
+          triggerAlert({
+            dedupeKey: `vet_free_${lk.vetUntil}`,
+            title: `🏥 Discharged from the Vet!`,
+            body: `Your vet recovery is complete — you're free to roam.`,
+            category: 'timer',
+            severity: 'emerald',
+            linkPath: '/',
+            linkLabel: 'Back to City',
+            dueAt: lk.vetUntil
+          });
+        }
+      }
+    }
+
+    // 11. Bounty on Your Head
+    if (HAT.settings.alertBountyOnMe && timers.inbox.bountyOnMe > 0) {
+      triggerAlert({
+        dedupeKey: `bounty_on_me_${timers.inbox.bountyOnMe}_${getServerDateKey(now)}`,
+        title: `🎯 Bounty on Your Head (${fmtMoney(timers.inbox.bountyOnMe)})!`,
+        body: `There is an active ${fmtMoney(timers.inbox.bountyOnMe)} bounty on you on The Hiss List. Bank your cash!`,
+        category: 'social',
+        severity: 'red',
+        linkPath: '/hiss-list',
+        linkLabel: 'Check Hiss List'
+      });
+    }
+
+    // 12. Direct Trade Waiting on You
+    if (HAT.settings.alertTradeNeedsYou && timers.inbox.tradesNeedingYou.length > 0) {
+      for (const tr of timers.inbox.tradesNeedingYou) {
+        triggerAlert({
+          dedupeKey: `trade_needs_${tr.id}_${tr.last || 0}`,
+          title: `🤝 Trade Waiting on You`,
+          body: `${tr.with?.name ? `Trade with ${tr.with.name}` : 'A direct trade'} needs your response or confirmation.`,
+          category: 'social',
+          severity: 'gold',
+          linkPath: '/trading',
+          linkLabel: 'Open Trading'
+        });
+      }
+    }
+
+    // 13. Unread Meowl (opt-in)
+    if (HAT.settings.alertMeowlUnread && timers.inbox.meowlUnread > 0) {
+      triggerAlert({
+        dedupeKey: `meowl_unread_${timers.inbox.meowlUnread}_${getServerDateKey(now)}`,
+        title: `✉️ Unread Meowl (${timers.inbox.meowlUnread})`,
+        body: `You have ${timers.inbox.meowlUnread} unread Meowl message${timers.inbox.meowlUnread > 1 ? 's' : ''}.`,
+        category: 'social',
+        severity: 'purple',
+        linkPath: '/meowl',
+        linkLabel: 'Open Meowl'
+      });
+    }
+
+    // 14. Claimable Contracts & Unspent Merits (opt-in)
+    if (HAT.settings.alertContractsMerits) {
+      if (timers.inbox.contractsReady > 0) {
+        triggerAlert({
+          dedupeKey: `contracts_ready_${timers.inbox.contractsReady}_${getServerDateKey(now)}`,
+          title: `📋 ${timers.inbox.contractsReady} Contract${timers.inbox.contractsReady > 1 ? 's' : ''} Ready to Collect`,
+          body: `You have ${timers.inbox.contractsReady} completed contract${timers.inbox.contractsReady > 1 ? 's' : ''} ready to claim!`,
+          category: 'timer',
+          severity: 'emerald',
+          linkPath: '/contracts',
+          linkLabel: 'Collect Contracts'
+        });
+      }
+      if (timers.inbox.meritsAvailable > 0) {
+        triggerAlert({
+          dedupeKey: `merits_avail_${timers.inbox.meritsAvailable}_${getServerDateKey(now)}`,
+          title: `🏅 ${timers.inbox.meritsAvailable} Unspent Merit Point${timers.inbox.meritsAvailable > 1 ? 's' : ''}`,
+          body: `You have ${timers.inbox.meritsAvailable} merit point${timers.inbox.meritsAvailable > 1 ? 's' : ''} ready to spend.`,
+          category: 'timer',
+          severity: 'gold',
+          linkPath: '/merits',
+          linkLabel: 'Open Merits'
+        });
+      }
+    }
   }
 
   // Passive Fetch Interceptor + Cross-Tab Locked Background /api/state Poller
@@ -1931,6 +2363,12 @@
           if (/\/api\/crew(?:\?|$)/.test(url)) {
             p.then(res => {
               if (res && res.ok) res.clone().json().then(data => ingestCrewInfo(data)).catch(() => {});
+            }, () => {});
+          }
+          // Claw Street Ex historical price chart data
+          if (/\/api\/stocks\/chart(?:\?|$)/.test(url)) {
+            p.then(res => {
+              if (res && res.ok) res.clone().json().then(data => ingestStocksChart(data)).catch(() => {});
             }, () => {});
           }
           if (url.includes('/api/state') || url.includes('/api/action')) {
@@ -2156,18 +2594,22 @@
 
     for (const k of STATS_ORDER) {
       const curGain = Number(currentGym?.gains?.[k] || 1.0);
+      const curAlso = currentGym?.also?.[k] || null;
       let bestGym = currentGym;
       let bestGain = curGain;
+      let bestAlso = curAlso;
 
       for (const og of ownedGyms) {
         const gVal = Number(og.gains?.[k] || 0);
-        if (gVal > bestGain) {
+        const ogAlso = og.also?.[k] || null;
+        if (gVal > bestGain + 0.0001 || (Math.abs(gVal - bestGain) <= 0.0001 && ogAlso && !bestAlso)) {
           bestGain = gVal;
           bestGym = og;
+          bestAlso = ogAlso;
         }
       }
 
-      const isOptimal = !bestGym || curGain >= bestGain - 0.001;
+      const isOptimal = !bestGym || (curGain >= bestGain - 0.001 && (!bestAlso || Boolean(curAlso)));
       const val = rawVals[k];
       const nextMilestone = (Math.floor(val / step) + 1) * step;
       const pointsNeeded = Math.max(0.01, +(nextMilestone - val).toFixed(2));
@@ -2192,7 +2634,11 @@
         label: STAT_LABELS[k],
         value: val,
         currentGain: curGain,
+        currentAlso: curAlso,
+        currentAlsoLabel: curAlso ? (STAT_LABELS[curAlso] || curAlso) : '',
         bestGain,
+        bestAlso,
+        bestAlsoLabel: bestAlso ? (STAT_LABELS[bestAlso] || bestAlso) : '',
         bestGymId: bestGym?.id || '',
         bestGymName: bestGym?.name || 'Current Gym',
         bestGymShort: bestGym?.short || bestGym?.name || 'Current',
@@ -2383,6 +2829,7 @@
 
   function analyzeStockPerks(st = HAT.gameState) {
     if (!st || !st.stocks || !Array.isArray(st.stocks.companies)) return [];
+    const now = Date.now();
     return st.stocks.companies.map(co => {
       const price = Number(co.price || 0);
       const shares = Number(co.shares || 0);
@@ -2390,7 +2837,10 @@
       const missingShares = Math.max(0, perkShares - shares);
       const costToPerk = missingShares * price;
       const currentWorth = shares * price;
-      const hist = HAT.stockHistory[co.id] || { high: price, low: price, points: [{ t: Date.now(), v: price }] };
+      const perkStartsAt = Number(co.perkStartsAt || 0);
+      const settleRemainingMs = Math.max(0, perkStartsAt - now);
+      const isSettling = missingShares <= 0 && !co.perkOn && settleRemainingMs > 0;
+      const hist = HAT.stockHistory[co.id] || { high: price, low: price, points: [{ t: now, v: price }] };
       const pts = hist.points || [];
       const firstVal = pts.length > 0 ? Number(pts[0].v || price) : price;
       const deltaPct = firstVal > 0 ? +(((price - firstVal) / firstVal) * 100).toFixed(2) : 0;
@@ -2408,6 +2858,9 @@
         perkLabel: co.perkLabel || co.perk || 'Company Perk',
         perkOn: Boolean(co.perkOn),
         settled: Boolean(co.settled),
+        perkStartsAt,
+        settleRemainingMs,
+        isSettling,
         high: hist.high || price,
         low: hist.low || price,
         deltaPct,
@@ -3167,6 +3620,8 @@
         padding: 1px 5px;
         border-radius: 4px;
         margin-left: 4px;
+        white-space: nowrap;
+        flex-shrink: 0;
       }
       .hat-shop-quickbar {
         display: inline-flex;
@@ -3530,9 +3985,11 @@
     if (profile === 'essentials') {
       HAT.settings.inPageEnhancements = false;
       HAT.settings.hudShowVitals = false;
+      HAT.settings.hudShowCityStatus = false;
     } else if (profile === 'power') {
       HAT.settings.inPageEnhancements = true;
       HAT.settings.hudShowVitals = true;
+      HAT.settings.hudShowCityStatus = true;
     }
     saveSettings();
     if (!HAT.settings.inPageEnhancements) removeInPageEnhancements();
@@ -3810,10 +4267,35 @@
       }
     }
 
-    // Full bars: regen being wasted
+    // Full bars: regen being wasted (skip while locked in jail/vet if enabled)
     const vitals = getLiveVitals(st);
-    if (vitals.energy.cap > 0 && vitals.energy.cur >= vitals.energy.cap) add('/cat-tree', 'Energy is full');
-    if (vitals.nerve.cap > 0 && vitals.nerve.cur >= vitals.nerve.cap) add('/crimes', 'Nerve is full');
+    const muteLocked = HAT.settings.muteOverflowWhenLocked !== false && timers.lockout.locked;
+    if (!muteLocked) {
+      if (vitals.energy.cap > 0 && vitals.energy.cur >= vitals.energy.cap) add('/cat-tree', 'Energy is full');
+      if (vitals.nerve.cap > 0 && vitals.nerve.cur >= vitals.nerve.cap) add('/crimes', 'Nerve is full');
+    }
+
+    // Education: finished course or idle seat
+    if (timers.education) {
+      if (timers.education.ready) add('/education', `Course finished: ${timers.education.name}`);
+      else if (timers.education.idle) add('/education', 'No education course enrolled');
+    }
+
+    // Feline Bank: matured CD deposits
+    for (const dep of timers.deposits) {
+      if (dep.ready) add('/feline-bank', `Deposit matured (${fmtMoney(dep.amount)})`);
+    }
+
+    // Purrfessions shift & Heists
+    if (timers.shift && timers.shift.ready) add('/purrfessions', `Shift complete: ${timers.shift.name}`);
+    if (timers.heist && timers.heist.ready) add('/heists', `Heist complete: ${timers.heist.name}`);
+
+    // Contracts, Merits, Direct Trades, Meowl & Bounty
+    if (timers.inbox.contractsReady > 0) add('/contracts', `${timers.inbox.contractsReady} contract${timers.inbox.contractsReady > 1 ? 's' : ''} ready to collect`);
+    if (timers.inbox.meritsAvailable > 0) add('/merits', `${timers.inbox.meritsAvailable} unspent merit point${timers.inbox.meritsAvailable > 1 ? 's' : ''}`);
+    if (timers.inbox.tradesNeedingYou.length > 0) add('/trading', `${timers.inbox.tradesNeedingYou.length} direct trade${timers.inbox.tradesNeedingYou.length > 1 ? 's' : ''} waiting on you`);
+    if (timers.inbox.meowlUnread > 0) add('/meowl', `${timers.inbox.meowlUnread} unread Meowl message${timers.inbox.meowlUnread > 1 ? 's' : ''}`);
+    if (timers.inbox.bountyOnMe > 0) add('/hiss-list', `Bounty on your head: ${fmtMoney(timers.inbox.bountyOnMe)}`, true);
 
     return out;
   }
@@ -3923,6 +4405,7 @@
     hud.dataset.sig = '';
 
     const showVitals = HAT.settings.hudShowVitals !== false;
+    const showCityStatus = HAT.settings.hudShowCityStatus !== false;
     const vitals = getLiveVitals();
     const timers = getUnifiedTimers();
     const sync = getBoosterEnergySyncStatus();
@@ -3936,6 +4419,8 @@
     const compReadyCount = timers.companion.filter(c => c.ready).length;
     const crewChain = timers.chains.find(c => c.id === 'crew_chain');
     const activeJob = timers.crewJobs[0] || null;
+    const maturedDeposits = timers.deposits.filter(d => d.ready).length;
+    const nextDeposit = timers.deposits[0] || null;
 
     const eFullText = vitals.energy.msToFull > 0 ? fmtDuration(vitals.energy.msToFull) : 'FULL!';
     const nFullText = vitals.nerve.msToFull > 0 ? fmtDuration(vitals.nerve.msToFull) : 'FULL!';
@@ -4002,6 +4487,40 @@
             💼 Job: <b data-hat-cd="${activeJob.expires}">${activeJob.remainingMs > 0 ? fmtDuration(activeJob.remainingMs) : 'Ready'}</b>
           </span>
         ` : ''}
+        ${showCityStatus && timers.inbox.bountyOnMe > 0 ? `
+          <span class="hat-hud-pill hat-pill-red" data-hat-nav="/hiss-list" title="Active bounty on your head">
+            🎯 Bounty: <b>${fmtCompactMoney(timers.inbox.bountyOnMe)}</b>
+          </span>
+        ` : ''}
+        ${showCityStatus && timers.lockout.inJail ? `
+          <span class="hat-hud-pill hat-pill-red" data-hat-nav="/purrgatory" title="Time remaining in Purrgatory">
+            🔒 Jail: <b data-hat-cd="${timers.lockout.jailUntil}">${fmtDuration(timers.lockout.jailRemainingMs)}</b>
+          </span>
+        ` : ''}
+        ${showCityStatus && timers.lockout.inVet ? `
+          <span class="hat-hud-pill hat-pill-red" data-hat-nav="/purrse" title="Time remaining at the Vet">
+            🏥 Vet: <b data-hat-cd="${timers.lockout.vetUntil}">${fmtDuration(timers.lockout.vetRemainingMs)}</b>
+          </span>
+        ` : ''}
+        ${showCityStatus && timers.education && (timers.education.active || timers.education.idle) ? `
+          <span class="hat-hud-pill ${timers.education.ready || timers.education.idle ? 'hat-pill-emerald' : ''}" data-hat-nav="/education" title="Education: ${escapeHtml(timers.education.name)}">
+            🎓 Edu: ${timers.education.active ? `<b data-hat-cd="${timers.education.expires}">${timers.education.remainingMs > 0 ? fmtDuration(timers.education.remainingMs) : 'Done!'}</b>` : `<b>Enroll!</b>`}
+          </span>
+        ` : ''}
+        ${showCityStatus && maturedDeposits > 0 ? `
+          <span class="hat-hud-pill hat-pill-emerald" data-hat-nav="/feline-bank" title="Matured Feline Bank deposit ready">
+            🏦 Bank: <b>${maturedDeposits} ready</b>
+          </span>
+        ` : (showCityStatus && nextDeposit && nextDeposit.remainingMs > 0 && nextDeposit.remainingMs < 3600000 ? `
+          <span class="hat-hud-pill" data-hat-nav="/feline-bank" title="Next bank deposit maturity">
+            🏦 Bank: <b data-hat-cd="${nextDeposit.expires}">${fmtDuration(nextDeposit.remainingMs)}</b>
+          </span>
+        ` : '')}
+        ${showCityStatus && timers.inbox.tradesNeedingYou.length > 0 ? `
+          <span class="hat-hud-pill hat-pill-emerald" data-hat-nav="/trading" title="Direct trade waiting on you">
+            🤝 Trade: <b>${timers.inbox.tradesNeedingYou.length} waiting</b>
+          </span>
+        ` : ''}
       </div>
       <div class="hat-hud-right">
         ${showVitals ? `
@@ -4036,11 +4555,33 @@
     if (chain && chain.remainingMs > 0 && chain.remainingMs <= warnMs && !chain.noSaveNeeded) {
       items.push({ icon: '⛓', text: `Chain ${chain.count} dies in`, cd: chain.expires, nav: '/crimes', tone: 'red' });
     }
+    if (HAT.settings.hudShowCityStatus !== false) {
+      if (timers.inbox.bountyOnMe > 0) {
+        items.push({ icon: '🎯', text: `Bounty <b>${fmtCompactMoney(timers.inbox.bountyOnMe)}</b>`, nav: '/hiss-list', tone: 'red' });
+      }
+      if (timers.lockout.inJail) {
+        items.push({ icon: '🔒', text: 'Jail', cd: timers.lockout.jailUntil, nav: '/purrgatory', tone: 'red' });
+      } else if (timers.lockout.inVet) {
+        items.push({ icon: '🏥', text: 'Vet', cd: timers.lockout.vetUntil, nav: '/purrse', tone: 'red' });
+      }
+    }
     const hungry = timers.companion.find(c => c.urgent);
     if (hungry) items.push({ icon: '🐾', text: 'Companion <b>hungry</b>', nav: '/companion', tone: 'red' });
     if (sync.status === 'sync_bad') items.push({ icon: '🔄', text: 'Booster <b>desync</b>', open: 'timers', tone: 'red' });
 
     // Ready to do
+    if (HAT.settings.hudShowCityStatus !== false) {
+      if (timers.inbox.tradesNeedingYou.length > 0) {
+        items.push({ icon: '🤝', text: `Trade <b>waiting</b>`, nav: '/trading', tone: 'gold' });
+      }
+      const maturedDeps = timers.deposits.filter(d => d.ready).length;
+      if (maturedDeps > 0) items.push({ icon: '🏦', text: `Bank CD <b>ready</b>`, nav: '/feline-bank', tone: 'emerald' });
+      if (timers.education && timers.education.ready) items.push({ icon: '🎓', text: 'Course <b>done</b>', nav: '/education', tone: 'emerald' });
+      else if (timers.education && timers.education.idle) items.push({ icon: '🎓', text: 'Edu <b>idle</b>', nav: '/education', tone: 'gold' });
+      if (timers.shift && timers.shift.ready) items.push({ icon: '💼', text: 'Shift <b>done</b>', nav: '/purrfessions', tone: 'emerald' });
+      if (timers.heist && timers.heist.ready) items.push({ icon: '🎭', text: 'Heist <b>done</b>', nav: '/heists', tone: 'emerald' });
+      if (timers.inbox.contractsReady > 0) items.push({ icon: '📋', text: `<b>${timers.inbox.contractsReady}</b> contract${timers.inbox.contractsReady > 1 ? 's' : ''}`, nav: '/contracts', tone: 'emerald' });
+    }
     const compReady = timers.companion.filter(c => c.ready && !c.urgent).length;
     if (compReady > 0) items.push({ icon: '🐾', text: `Companion <b>${compReady > 1 ? compReady + ' ready' : 'ready'}</b>`, nav: '/companion', tone: 'emerald' });
     const cafeReady = timers.cafe.filter(c => c.ready);
@@ -4054,8 +4595,11 @@
     }
     const jobsBack = timers.crewJobs.filter(j => j.ready).length;
     if (jobsBack) items.push({ icon: '💼', text: `Crew job <b>back</b>`, nav: '/crew', tone: 'emerald' });
-    if (vitals.energy.cap > 0 && vitals.energy.cur >= vitals.energy.cap) items.push({ icon: '⚡', text: 'Energy <b>full</b>', nav: '/cat-tree', tone: 'gold' });
-    if (vitals.nerve.cap > 0 && vitals.nerve.cur >= vitals.nerve.cap) items.push({ icon: '🔥', text: 'Nerve <b>full</b>', nav: '/crimes', tone: 'gold' });
+    const muteLockedHud = HAT.settings.muteOverflowWhenLocked !== false && timers.lockout.locked;
+    if (!muteLockedHud) {
+      if (vitals.energy.cap > 0 && vitals.energy.cur >= vitals.energy.cap) items.push({ icon: '⚡', text: 'Energy <b>full</b>', nav: '/cat-tree', tone: 'gold' });
+      if (vitals.nerve.cap > 0 && vitals.nerve.cur >= vitals.nerve.cap) items.push({ icon: '🔥', text: 'Nerve <b>full</b>', nav: '/crimes', tone: 'gold' });
+    }
 
     if (items.length === 0) {
       // Nothing to do: show the next thing that will be ready
@@ -4383,6 +4927,92 @@
         </div>
       </section>
 
+      <!-- City Timers: Education, Bank CDs, Shift, Heist & Status -->
+      <section class="hat-card">
+        <div class="hat-card-head">
+          <h3>🏙 City Timers &amp; Status</h3>
+          <div style="display:flex;gap:5px;">
+            <button type="button" class="hat-btn hat-btn-xs" data-hat-go="/education">Edu →</button>
+            <button type="button" class="hat-btn hat-btn-xs" data-hat-go="/feline-bank">Bank →</button>
+          </div>
+        </div>
+        <div class="hat-row-list">
+          ${timers.inbox.bountyOnMe > 0 ? `
+            <div class="hat-row-item" style="cursor:pointer;border-left:3.5px solid var(--shat-red);" data-hat-go="/hiss-list">
+              <div><strong>🎯 Active Bounty on Your Head</strong><div class="hat-muted">Bank your pocket cash and watch out!</div></div>
+              <span class="hat-badge hat-badge-red">${fmtMoney(timers.inbox.bountyOnMe)}</span>
+            </div>
+          ` : ''}
+          ${timers.lockout.inJail ? `
+            <div class="hat-row-item" style="cursor:pointer;border-left:3.5px solid var(--shat-red);" data-hat-go="/purrgatory">
+              <div><strong>🔒 In Purrgatory</strong><div class="hat-muted">Release time</div></div>
+              <span class="hat-badge hat-badge-red" data-hat-cd="${timers.lockout.jailUntil}">${fmtDuration(timers.lockout.jailRemainingMs)}</span>
+            </div>
+          ` : ''}
+          ${timers.lockout.inVet ? `
+            <div class="hat-row-item" style="cursor:pointer;border-left:3.5px solid var(--shat-red);" data-hat-go="/purrse">
+              <div><strong>🏥 At the Vet</strong><div class="hat-muted">Recovery time</div></div>
+              <span class="hat-badge hat-badge-red" data-hat-cd="${timers.lockout.vetUntil}">${fmtDuration(timers.lockout.vetRemainingMs)}</span>
+            </div>
+          ` : ''}
+          ${timers.education ? `
+            <div class="hat-row-item" style="cursor:pointer;" data-hat-go="/education">
+              <div>
+                <strong>🎓 Education · ${escapeHtml(timers.education.name)}</strong>
+                <div class="hat-muted">${timers.education.idle ? 'Seat is empty — enroll to keep learning!' : (timers.education.active ? 'In progress' : 'All courses finished')}</div>
+              </div>
+              <span class="hat-badge ${timers.education.ready ? 'hat-badge-emerald' : (timers.education.idle ? 'hat-badge-red' : 'hat-badge-gold')}" ${timers.education.expires ? `data-hat-cd="${timers.education.expires}"` : ''}>
+                ${timers.education.active ? (timers.education.remainingMs > 0 ? fmtDuration(timers.education.remainingMs) : 'Complete!') : (timers.education.idle ? 'Idle Seat' : 'Done ✓')}
+              </span>
+            </div>
+          ` : ''}
+          ${timers.deposits.map(dep => `
+            <div class="hat-row-item" style="cursor:pointer;" data-hat-go="/feline-bank">
+              <div>
+                <strong>🏦 Feline Bank CD · ${fmtMoney(dep.amount)}</strong>
+                <div class="hat-muted">${dep.rate ? `Rate: +${(dep.rate * 100).toFixed(1)}%` : 'Open deposit'}</div>
+              </div>
+              <span class="hat-badge ${dep.ready ? 'hat-badge-emerald' : 'hat-badge-gold'}" data-hat-cd="${dep.expires}">
+                ${dep.remainingMs > 0 ? fmtDuration(dep.remainingMs) : 'Matured!'}
+              </span>
+            </div>
+          `).join('')}
+          ${timers.shift ? `
+            <div class="hat-row-item" style="cursor:pointer;" data-hat-go="/purrfessions">
+              <div>
+                <strong>💼 Shift · ${escapeHtml(timers.shift.name)}</strong>
+                <div class="hat-muted">${timers.shift.pay ? `Est. wages: ${fmtMoney(timers.shift.pay)}` : 'Purrfessions shift'}</div>
+              </div>
+              <span class="hat-badge ${timers.shift.ready ? 'hat-badge-emerald' : 'hat-badge-gold'}" data-hat-cd="${timers.shift.expires}">
+                ${timers.shift.remainingMs > 0 ? fmtDuration(timers.shift.remainingMs) : 'Collect!'}
+              </span>
+            </div>
+          ` : ''}
+          ${timers.heist ? `
+            <div class="hat-row-item" style="cursor:pointer;" data-hat-go="/heists">
+              <div>
+                <strong>🎭 Heist · ${escapeHtml(timers.heist.name)}</strong>
+                <div class="hat-muted">Active crew/city heist</div>
+              </div>
+              <span class="hat-badge ${timers.heist.ready ? 'hat-badge-emerald' : 'hat-badge-gold'}" data-hat-cd="${timers.heist.expires}">
+                ${timers.heist.remainingMs > 0 ? fmtDuration(timers.heist.remainingMs) : 'Finished!'}
+              </span>
+            </div>
+          ` : ''}
+          ${(timers.inbox.tradesNeedingYou.length > 0 || timers.inbox.meowlUnread > 0 || timers.inbox.meritsAvailable > 0 || timers.inbox.contractsReady > 0) ? `
+            <div class="hat-row-item" style="flex-wrap:wrap;gap:6px;">
+              ${timers.inbox.tradesNeedingYou.length > 0 ? `<button type="button" class="hat-btn hat-btn-xs hat-btn-gold" data-hat-go="/trading">🤝 ${timers.inbox.tradesNeedingYou.length} Trade Waiting</button>` : ''}
+              ${timers.inbox.contractsReady > 0 ? `<button type="button" class="hat-btn hat-btn-xs hat-btn-emerald" data-hat-go="/contracts">📋 ${timers.inbox.contractsReady} Contract Ready</button>` : ''}
+              ${timers.inbox.meritsAvailable > 0 ? `<button type="button" class="hat-btn hat-btn-xs hat-btn-gold" data-hat-go="/merits">🏅 ${timers.inbox.meritsAvailable} Unspent Merit</button>` : ''}
+              ${timers.inbox.meowlUnread > 0 ? `<button type="button" class="hat-btn hat-btn-xs hat-btn-purple" data-hat-go="/meowl">✉️ ${timers.inbox.meowlUnread} Unread Meowl</button>` : ''}
+            </div>
+          ` : ''}
+          ${!timers.education && timers.deposits.length === 0 && !timers.shift && !timers.heist && !timers.lockout.locked && timers.inbox.bountyOnMe <= 0 && timers.inbox.tradesNeedingYou.length === 0 && timers.inbox.meritsAvailable <= 0 && timers.inbox.contractsReady <= 0 && timers.inbox.meowlUnread <= 0 ? `
+            <div class="hat-muted">No active education, bank deposits, shifts, or heists detected.</div>
+          ` : ''}
+        </div>
+      </section>
+
       <!-- Daily Reset Countdown & Auto-Checking Chore Checklist -->
       <section class="hat-card">
         <div class="hat-card-head">
@@ -4518,7 +5148,9 @@
                 <span style="color:var(--shat-lavender-muted);">Perk: ${escapeHtml(s.perkLabel)}</span>
                 ${s.missingShares > 0
                   ? `<span class="hat-badge hat-badge-gold">Need ${s.missingShares.toLocaleString()} sh · ${fmtMoney(s.costToPerk)}</span>`
-                  : `<span class="hat-badge hat-badge-emerald">✓ Perk Block Complete!</span>`
+                  : s.isSettling
+                    ? `<span class="hat-badge hat-badge-purple">⏳ Settling (<b data-hat-cd="${s.perkStartsAt}">${fmtDuration(s.settleRemainingMs)}</b>)</span>`
+                    : `<span class="hat-badge hat-badge-emerald">✓ Perk Active!</span>`
                 }
               </div>
               ${renderSvgSparkline(s.points, { width: 410, height: 36, stroke: s.deltaPct >= 0 ? '#00C9B1' : '#E64B58', fill: 'transparent' })}
@@ -4548,7 +5180,12 @@
           </div>
           <div>
             <small class="hat-muted">Market Tax / Fee (%)</small>
-            <input type="number" class="hat-input" id="hat-calc-fee" value="${HAT.settings.tradingFeePercent || 5}" step="0.5" style="width:100%;" />
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input type="number" class="hat-input" id="hat-calc-fee" value="${getTradingFeeConfig().standardPct}" step="0.5" style="width:100%;" />
+              <label style="display:flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap;" title="Anonymous listing (${getTradingFeeConfig().anonListPct}% list + ${getTradingFeeConfig().anonSalePct}% sale)">
+                <input type="checkbox" id="hat-calc-anon" /> Anon
+              </label>
+            </div>
           </div>
         </div>
         <div id="hat-calc-result" class="hat-row-item"></div>
@@ -4570,13 +5207,17 @@
       });
     });
 
+    const feeCfg = getTradingFeeConfig();
     const updateFlipCalc = () => {
       const buy = Number(body.querySelector('#hat-calc-buy')?.value || 0);
       const sell = Number(body.querySelector('#hat-calc-sell')?.value || 0);
       const qty = Math.max(1, Number(body.querySelector('#hat-calc-qty')?.value || 1));
       const feePct = Math.max(0, Number(body.querySelector('#hat-calc-fee')?.value || 0));
-      HAT.settings.tradingFeePercent = feePct;
-      saveSettings();
+      const isAnon = Boolean(body.querySelector('#hat-calc-anon')?.checked);
+      if (!isAnon) {
+        HAT.settings.tradingFeePercent = feePct;
+        saveSettings();
+      }
 
       const gross = sell * qty;
       const fee = Math.ceil(gross * (feePct / 100));
@@ -4590,7 +5231,7 @@
       if (resEl) {
         resEl.innerHTML = `
           <div>
-            <div>Fee (${feePct}%): <b>-${fmtMoney(fee)}</b> · Break-Even List: <b>${fmtMoney(breakEven)}</b></div>
+            <div>Fee (${feePct}%${isAnon ? ' anon' : ''}): <b>-${fmtMoney(fee)}</b> · Break-Even List: <b>${fmtMoney(breakEven)}</b></div>
             <small class="hat-muted">Total Cost: ${fmtMoney(totalCost)} → Net Take-Home: ${fmtMoney(netRev)}</small>
           </div>
           <div style="text-align:right;">
@@ -4601,6 +5242,11 @@
         `;
       }
     };
+    body.querySelector('#hat-calc-anon')?.addEventListener('change', (ev) => {
+      const feeInp = body.querySelector('#hat-calc-fee');
+      if (feeInp) feeInp.value = String(ev.target.checked ? feeCfg.anonTotalPct : feeCfg.standardPct);
+      updateFlipCalc();
+    });
     ['#hat-calc-buy', '#hat-calc-sell', '#hat-calc-qty', '#hat-calc-fee'].forEach(sel => {
       body.querySelector(sel)?.addEventListener('input', updateFlipCalc);
     });
@@ -4645,7 +5291,7 @@
                 <div>
                   <strong>${escapeHtml(st.label)}: ${st.value}</strong>
                   <span class="hat-badge ${st.isOptimal ? 'hat-badge-emerald' : 'hat-badge-red'}">
-                    ${st.isOptimal ? `★ OPTIMAL (×${st.currentGain})` : `⚠ ×${st.currentGain} vs Best ×${st.bestGain}`}
+                    ${st.isOptimal ? `★ OPTIMAL (×${st.currentGain}${st.currentAlsoLabel ? ` +${st.currentAlsoLabel}` : ''})` : `⚠ ×${st.currentGain} vs Best ×${st.bestGain}${st.bestAlsoLabel ? ` +${st.bestAlsoLabel}` : ''}`}
                   </span>
                   <div class="hat-muted">
                     To <b>${st.nextMilestone}</b> (+${st.pointsNeeded}): ~<b>${st.trainsNeeded} trains</b> (${st.energyNeeded} E · ~${st.daysNatural}d natural)
@@ -4993,6 +5639,9 @@
           <label class="hat-row-item" title="In the phone layout these sit after the chips for things that are ready; swipe the bar sideways to see them.">
             <input type="checkbox" id="hat-set-hud-vitals" ${s.hudShowVitals !== false ? 'checked' : ''}/> <span>Energy, Nerve, Happy &amp; net worth in the bar</span>
           </label>
+          <label class="hat-row-item" title="Show HUD pills for active Bounty, Jail/Vet release, Education seat, matured Bank CDs, and waiting Trades">
+            <input type="checkbox" id="hat-set-hud-city" ${s.hudShowCityStatus !== false ? 'checked' : ''}/> <span>City status pills in the bar (Edu, Bank, Jail, Bounty, Trades)</span>
+          </label>
         </div>
       </section>
 
@@ -5140,6 +5789,12 @@
     });
     body.querySelector('#hat-set-hud-vitals')?.addEventListener('change', (e) => {
       HAT.settings.hudShowVitals = Boolean(e.target.checked);
+      HAT.settings.uiProfile = HAT.settings.uiProfile || 'custom';
+      saveSettings();
+      renderMiniHud();
+    });
+    body.querySelector('#hat-set-hud-city')?.addEventListener('change', (e) => {
+      HAT.settings.hudShowCityStatus = Boolean(e.target.checked);
       HAT.settings.uiProfile = HAT.settings.uiProfile || 'custom';
       saveSettings();
       renderMiniHud();
@@ -5340,11 +5995,11 @@
         nameEl.appendChild(badge);
       }
       if (st.isOptimal) {
-        badge.textContent = `★ ×${st.currentGain}`;
+        badge.textContent = `★ ×${st.currentGain}${st.currentAlsoLabel ? ` +${st.currentAlsoLabel.slice(0, 3)}` : ''}`;
         badge.style.background = '#145C54';
         badge.style.color = '#00C9B1';
       } else {
-        badge.textContent = `⚠ Best: ×${st.bestGain}`;
+        badge.textContent = `⚠ Best: ×${st.bestGain}${st.bestAlsoLabel ? ` +${st.bestAlsoLabel.slice(0, 3)}` : ''}`;
         badge.style.background = 'rgba(230, 75, 88, 0.25)';
         badge.style.color = '#E64B58';
       }
@@ -5366,8 +6021,8 @@
     const lagSt = info.stats[info.laggingStat] || activeSt;
     prepCollapsibleBanner(banner, 'gym');
     const gymSummary = activeSt && !activeSt.isOptimal
-      ? `⚠ Better gym for ${escapeHtml(activeSt.label)}: <b>${escapeHtml(activeSt.bestGymName)} ×${activeSt.bestGain}</b>`
-      : `✓ Best gym for ${escapeHtml(activeSt?.label || 'this stat')} <b>×${activeSt?.currentGain || 1}</b>`;
+      ? `⚠ Better gym for ${escapeHtml(activeSt.label)}: <b>${escapeHtml(activeSt.bestGymName)} ×${activeSt.bestGain}${activeSt.bestAlsoLabel ? ` (+${escapeHtml(activeSt.bestAlsoLabel)})` : ''}</b>`
+      : `✓ Best gym for ${escapeHtml(activeSt?.label || 'this stat')} <b>×${activeSt?.currentGain || 1}${activeSt?.currentAlsoLabel ? ` (+${escapeHtml(activeSt.currentAlsoLabel)})` : ''}</b>`;
     const unlock = info.gymUnlock;
     const unlockLine = gymUnlockHtml(unlock);
     const unlockShort = unlock && unlock.next ? ` · ${escapeHtml(unlock.next.short)} in <b>${fmtNum(unlock.next.toGo)} E</b>` : '';
@@ -5379,9 +6034,9 @@
         <div style="display:flex;gap:5px;flex-wrap:wrap;">
           ${activeSt && !activeSt.isOptimal ? `
             <button type="button" class="hat-btn hat-btn-xs hat-btn-gold" id="hat-gym-switch-now">
-              ⚡ Show me ${escapeHtml(activeSt.bestGymName)} (×${activeSt.bestGain}) →
+              ⚡ Show me ${escapeHtml(activeSt.bestGymName)} (×${activeSt.bestGain}${activeSt.bestAlsoLabel ? ` +${escapeHtml(activeSt.bestAlsoLabel)}` : ''}) →
             </button>
-          ` : `<span class="hat-badge hat-badge-emerald">✓ Optimal Gym for ${escapeHtml(activeSt?.label || 'Stat')} (×${activeSt?.currentGain || 1})</span>`}
+          ` : `<span class="hat-badge hat-badge-emerald">✓ Optimal Gym for ${escapeHtml(activeSt?.label || 'Stat')} (×${activeSt?.currentGain || 1}${activeSt?.currentAlsoLabel ? ` +${escapeHtml(activeSt.currentAlsoLabel)}` : ''})</span>`}
           <button type="button" class="hat-btn hat-btn-xs" id="hat-gym-open-drawer">Full Analytics</button>
         </div>
       </div>
@@ -5575,6 +6230,7 @@
     const txRoot = document.querySelector('.e1') || document.querySelector('.tx');
     if (!txRoot || document.getElementById('hat-trading-banner')) return;
 
+    const feeCfg = getTradingFeeConfig();
     const banner = document.createElement('div');
     banner.id = 'hat-trading-banner';
     banner.className = 'hat-inpage-banner';
@@ -5583,13 +6239,16 @@
       ${bannerSummaryHtml('Trade profit calculator <b>(tap to open)</b>')}
       <div class="hat-inpage-head">
         <span class="hat-inpage-title">${CROW_ICONS.mini} SHAT Bazaar &amp; Trading Net Profit Calculator</span>
-        <span class="hat-badge hat-badge-gold">Tax/Fee: ${HAT.settings.tradingFeePercent || 5}%</span>
+        <span class="hat-badge hat-badge-gold" id="hat-tx-fee-badge">Tax/Fee: ${feeCfg.standardPct}%</span>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <label style="font-size:11px;">Buy $ <input type="number" class="hat-input" id="hat-tx-buy" value="280" style="width:72px;padding:2px 5px;" /></label>
-        <label style="font-size:11px;">List $ <input type="number" class="hat-input" id="hat-tx-sell" value="340" style="width:72px;padding:2px 5px;" /></label>
-        <label style="font-size:11px;">Qty <input type="number" class="hat-input" id="hat-tx-qty" value="10" style="width:58px;padding:2px 5px;" /></label>
-        <label style="font-size:11px;">Fee % <input type="number" class="hat-input" id="hat-tx-fee" value="${HAT.settings.tradingFeePercent || 5}" style="width:52px;padding:2px 5px;" /></label>
+        <label style="display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:11px;margin:0;">Buy $ <input type="number" class="hat-input" id="hat-tx-buy" value="280" style="width:68px;height:26px;min-height:0;padding:2px 6px;" /></label>
+        <label style="display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:11px;margin:0;">List $ <input type="number" class="hat-input" id="hat-tx-sell" value="340" style="width:68px;height:26px;min-height:0;padding:2px 6px;" /></label>
+        <label style="display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:11px;margin:0;">Qty <input type="number" class="hat-input" id="hat-tx-qty" value="10" style="width:52px;height:26px;min-height:0;padding:2px 6px;" /></label>
+        <label style="display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:11px;margin:0;">Fee % <input type="number" class="hat-input" id="hat-tx-fee" value="${feeCfg.standardPct}" step="0.5" style="width:50px;height:26px;min-height:0;padding:2px 6px;" /></label>
+        <label style="display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:11px;margin:0;cursor:pointer;" title="Anonymous listing (${feeCfg.anonListPct}% list + ${feeCfg.anonSalePct}% sale)">
+          <input type="checkbox" id="hat-tx-anon" /> Anon (${feeCfg.anonTotalPct}%)
+        </label>
         <span id="hat-tx-out" style="font-weight:700;color:var(--shat-emerald);margin-left:auto;"></span>
       </div>
     `;
@@ -5600,16 +6259,24 @@
       const s = Number(banner.querySelector('#hat-tx-sell')?.value || 0);
       const q = Math.max(1, Number(banner.querySelector('#hat-tx-qty')?.value || 1));
       const f = Math.max(0, Number(banner.querySelector('#hat-tx-fee')?.value || 0));
+      const isAnon = Boolean(banner.querySelector('#hat-tx-anon')?.checked);
       const gross = s * q;
       const tax = Math.ceil(gross * (f / 100));
       const net = gross - tax - b * q;
       const be = f < 100 ? Math.ceil(b / (1 - f / 100)) : b;
+      const badgeEl = banner.querySelector('#hat-tx-fee-badge');
+      if (badgeEl) badgeEl.textContent = `Tax/Fee: ${f}%${isAnon ? ' (Anon)' : ''}`;
       const outEl = banner.querySelector('#hat-tx-out');
       if (outEl) {
         outEl.style.color = net >= 0 ? 'var(--shat-emerald)' : 'var(--shat-red)';
         outEl.textContent = `Net Profit: ${net >= 0 ? '+' : ''}${fmtMoney(net)} (Fee: -${fmtMoney(tax)} · Break-Even: ${fmtMoney(be)})`;
       }
     };
+    banner.querySelector('#hat-tx-anon')?.addEventListener('change', (ev) => {
+      const feeInp = banner.querySelector('#hat-tx-fee');
+      if (feeInp) feeInp.value = String(ev.target.checked ? feeCfg.anonTotalPct : feeCfg.standardPct);
+      recalc();
+    });
     ['#hat-tx-buy', '#hat-tx-sell', '#hat-tx-qty', '#hat-tx-fee'].forEach(sel => {
       banner.querySelector(sel)?.addEventListener('input', recalc);
     });
@@ -5632,23 +6299,29 @@
     }
 
     prepCollapsibleBanner(banner, 'stocks');
-    const perksReady = stocks.filter(s => s.missingShares <= 0).length;
-    banner.innerHTML = `
-      ${bannerSummaryHtml(`Stock perks: <b>${perksReady}/${stocks.length} unlocked</b> · tap for highs, lows &amp; costs`)}
+    const perksActive = stocks.filter(s => s.perkOn).length;
+    const perksSettling = stocks.filter(s => s.isSettling).length;
+    const sxHtml = `
+      ${bannerSummaryHtml(`Stock perks: <b>${perksActive}/${stocks.length} active</b>${perksSettling ? ` · ${perksSettling} settling` : ''} · tap for highs, lows &amp; costs`)}
       <div class="hat-inpage-head">
         <span class="hat-inpage-title">${CROW_ICONS.mini} Claw Street Ex · High/Low &amp; Perk Block Calculator</span>
         <button type="button" class="hat-btn hat-btn-xs hat-btn-gold" id="hat-sx-open-drawer">Full Stock Charts →</button>
       </div>
       <div class="hat-inline-meta">
         ${stocks.map(s => `
-          <span class="hat-badge ${s.perkOn ? 'hat-badge-emerald' : 'hat-badge-gold'}" title="High: ${fmtMoney(s.high)} / Low: ${fmtMoney(s.low)} · Perk: ${escapeHtml(s.perkLabel)}">
+          <span class="hat-badge ${s.perkOn ? 'hat-badge-emerald' : (s.isSettling ? 'hat-badge-purple' : 'hat-badge-gold')}" title="High: ${fmtMoney(s.high)} / Low: ${fmtMoney(s.low)} · Perk: ${escapeHtml(s.perkLabel)}">
             <b>${escapeHtml(s.id.toUpperCase())}</b> ${fmtMoney(s.price)} (H:${fmtMoney(s.high)} L:${fmtMoney(s.low)}) ·
-            ${s.missingShares > 0 ? `Need ${s.missingShares} sh (${fmtCompactMoney(s.costToPerk)})` : '✓ Perk Ready'}
+            ${s.missingShares > 0 ? `Need ${s.missingShares} sh (${fmtCompactMoney(s.costToPerk)})` : (s.isSettling ? `⏳ Settling <b data-hat-cd="${s.perkStartsAt}">${fmtDuration(s.settleRemainingMs)}</b>` : '✓ Perk Active')}
           </span>
         `).join('')}
       </div>
     `;
-    banner.querySelector('#hat-sx-open-drawer')?.addEventListener('click', () => switchDrawerTab('market'));
+    const sxSig = sxHtml.replace(/(data-hat-cd="\d+"[^>]*>)[^<]*/g, '$1');
+    if (banner.dataset.sig !== sxSig) {
+      banner.dataset.sig = sxSig;
+      banner.innerHTML = sxHtml;
+      banner.querySelector('#hat-sx-open-drawer')?.addEventListener('click', () => switchDrawerTab('market'));
+    }
   }
 
   // 9.6 CRIMES (/crimes): Readiness Guidance & Empirical Loot Logger
@@ -5853,22 +6526,83 @@
     });
   }
 
+  // Resolve a saved player dossier note by cat ID or cat name (for lists without [id] in DOM)
+  function findPlayerNote(id, name = '') {
+    const notes = HAT.playerNotes || {};
+    if (id && notes[String(id)]) return notes[String(id)];
+    const normName = String(name || '').trim().toLowerCase();
+    if (!normName) return null;
+    if (notes[name]) return notes[name];
+    // Match against saved note names first
+    for (const entry of Object.values(notes)) {
+      if (entry && entry.name && String(entry.name).trim().toLowerCase() === normName) return entry;
+    }
+    // Cross-reference cat name -> id from gameState players/cells/bounties
+    const st = HAT.gameState;
+    if (st) {
+      const pools = [st.players, st.cells];
+      for (const arr of pools) {
+        if (!Array.isArray(arr)) continue;
+        const found = arr.find(p => p && p.name && String(p.name).trim().toLowerCase() === normName);
+        if (found && found.id != null && notes[String(found.id)]) return notes[String(found.id)];
+      }
+      if (Array.isArray(st.bounties)) {
+        const b = st.bounties.find(x => x && x.target_name && String(x.target_name).trim().toLowerCase() === normName);
+        if (b && b.target_id != null && notes[String(b.target_id)]) return notes[String(b.target_id)];
+      }
+    }
+    return null;
+  }
+
+  function createDirectoryTagBadge(entry) {
+    const preset = PLAYER_TAG_PRESETS.find(p => p.id === entry.tag) || PLAYER_TAG_PRESETS[0];
+    const badge = document.createElement('span');
+    badge.className = 'hat-badge hat-dir-tag';
+    badge.style.cssText = `background:${preset.bg};color:${preset.color};border:1px solid ${preset.color};margin-left:6px;`;
+    badge.title = entry.note || preset.label;
+    badge.textContent = preset.label;
+    return badge;
+  }
+
   // 9.9 PLAYERS / HISS LIST / PURRGATORY: Inline Custom Tag Badges
   function enhancePlayerDirectoryRows() {
-    // Players Directory rows (.reg-row)
+    if (!HAT.playerNotes || Object.keys(HAT.playerNotes).length === 0) return;
+
+    // 1. Players Directory rows (.reg-row)
     document.querySelectorAll('.reg-row').forEach(row => {
       if (row.querySelector('.hat-dir-tag')) return;
       const uidEl = row.querySelector('span.uid');
       const id = uidEl ? uidEl.textContent.replace(/[^0-9a-zA-Z_-]/g, '') : '';
-      const entry = id ? HAT.playerNotes[id] : null;
+      const nameEl = row.querySelector('.reg-name');
+      const entry = findPlayerNote(id, nameEl ? nameEl.textContent : '');
       if (!entry) return;
-      const preset = PLAYER_TAG_PRESETS.find(p => p.id === entry.tag) || PLAYER_TAG_PRESETS[0];
-      const badge = document.createElement('span');
-      badge.className = 'hat-badge hat-dir-tag';
-      badge.style.cssText = `background:${preset.bg};color:${preset.color};border:1px solid ${preset.color};margin-left:6px;`;
-      badge.title = entry.note || preset.label;
-      badge.textContent = preset.label;
-      (row.querySelector('.reg-name') || row).appendChild(badge);
+      (nameEl || row).appendChild(createDirectoryTagBadge(entry));
+    });
+
+    // 2. The Hiss List wanted entries (.hl-list button & active dossier header .hl-file .hl-top)
+    document.querySelectorAll('.hl-list button').forEach(btn => {
+      if (btn.querySelector('.hat-dir-tag')) return;
+      const nameEl = btn.querySelector('b');
+      if (!nameEl) return;
+      const entry = findPlayerNote('', nameEl.textContent);
+      if (!entry) return;
+      nameEl.appendChild(createDirectoryTagBadge(entry));
+    });
+    document.querySelectorAll('.hl-file .hl-top h3, .hl-poster h3').forEach(h3 => {
+      if (h3.querySelector('.hat-dir-tag')) return;
+      const entry = findPlayerNote('', h3.textContent);
+      if (!entry) return;
+      h3.appendChild(createDirectoryTagBadge(entry));
+    });
+
+    // 3. Purrgatory jail rows (li.jl-row)
+    document.querySelectorAll('li.jl-row').forEach(row => {
+      if (row.querySelector('.hat-dir-tag')) return;
+      const nameBtn = row.querySelector('button.jl-name');
+      if (!nameBtn) return;
+      const entry = findPlayerNote('', nameBtn.textContent);
+      if (!entry) return;
+      (row.querySelector('.jl-who') || row).appendChild(createDirectoryTagBadge(entry));
     });
   }
 
