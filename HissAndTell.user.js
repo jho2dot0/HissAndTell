@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hiss and Tell — MeowStreets Helper (SHAT Edition)
 // @namespace    shat.hiss-and-tell
-// @version      1.1.4
+// @version      1.1.5
 // @description  Tactical HUD, Timers, Market Analytics, Gym & Crime Advisor, Crew Monitor, and Player Dossier for MeowStreets. Reads the game and changes how it looks; never takes game actions for you. Styled in the SHAT (Shiny Hoard Avian Team) brand palette.
 // @author       SHAT — Shiny Hoard Avian Team
 // @license      MIT
@@ -259,7 +259,10 @@
     rawFetch: null,
     lastWatchSaveAt: 0,
     gymGuide: null,
-    lastTickCheckAt: Date.now()
+    lastTickCheckAt: Date.now(),
+    lastObservedPath: window.location.pathname || '/',
+    fullSyncPending: false,
+    lastFullSyncAt: 0
   };
 
   // Merge defaults, including nested objects, so partial/older settings never lose keys
@@ -922,11 +925,145 @@
     return true;
   }
 
+  function getPathEntry(obj, pathStr) {
+    if (!obj || typeof obj !== 'object') return { ok: false };
+    const parts = pathStr.split('.');
+    const leaf = parts.pop();
+    let cur = obj;
+    for (const seg of parts) {
+      if (!cur || typeof cur !== 'object') return { ok: false };
+      cur = cur[seg];
+    }
+    if (!cur || typeof cur !== 'object') return { ok: false };
+    const present = Array.isArray(cur)
+      ? cur[leaf] !== null && cur[leaf] !== undefined
+      : Object.prototype.hasOwnProperty.call(cur, leaf) && cur[leaf] !== undefined;
+    return present ? { ok: true, value: cur[leaf] } : { ok: false };
+  }
+
+  function setPathValue(obj, pathStr, value) {
+    if (!obj || typeof obj !== 'object') return false;
+    const parts = pathStr.split('.');
+    const leaf = parts.pop();
+    let cur = obj;
+    for (const seg of parts) {
+      if (!cur[seg] || typeof cur[seg] !== 'object') {
+        cur[seg] = {};
+      }
+      cur = cur[seg];
+    }
+    cur[leaf] = value;
+    return true;
+  }
+
+  function cloneJsonSafe(val) {
+    if (val === null || val === undefined || typeof val !== 'object') return val;
+    try {
+      return JSON.parse(JSON.stringify(val));
+    } catch (e) {
+      return val;
+    }
+  }
+
+  function isStateComplete(st) {
+    return Boolean(st && st.player && Array.isArray(st.gyms) && Array.isArray(st.items) && Array.isArray(st.crimes));
+  }
+
+  // MeowStreets' /api/state and /api/action responses use X-Meow-Have + `_h` section hashes
+  // to omit unchanged sections (gyms, items, crimes, stocks, etc.). Re-hydrate omitted paths
+  // from our cached state so delta responses never wipe out overlay data.
+  function rehydrateDeltaState(stateObj, prevState) {
+    const incomingHashes = stateObj && stateObj._h && typeof stateObj._h === 'object' ? stateObj._h : null;
+    if (!incomingHashes) {
+      // Legacy full response or cross-tab storage: preserve core sections if somehow missing
+      if (prevState && typeof prevState === 'object') {
+        for (const key of ['gyms', 'items', 'crimes', 'stocks']) {
+          if (stateObj[key] === undefined && prevState[key] !== undefined) {
+            stateObj[key] = cloneJsonSafe(prevState[key]);
+          }
+        }
+      }
+      return { needsFullSync: false };
+    }
+
+    const prevHashes = (prevState && prevState._hatHashes && typeof prevState._hatHashes === 'object')
+      ? prevState._hatHashes
+      : {};
+    let sharedState = null;
+    let sharedLoaded = false;
+    const getShared = () => {
+      if (!sharedLoaded) {
+        sharedLoaded = true;
+        sharedState = loadJsonShared(STORAGE_KEYS.STATE_CACHE, null);
+      }
+      return sharedState;
+    };
+
+    const resolvedHashes = {};
+    let needsFullSync = false;
+
+    for (const [pathStr, hash] of Object.entries(incomingHashes)) {
+      const incoming = getPathEntry(stateObj, pathStr);
+      if (incoming.ok) {
+        resolvedHashes[pathStr] = hash;
+        continue;
+      }
+
+      // Section omitted by server because the client already has `hash`
+      const cached = getPathEntry(prevState, pathStr);
+      if (cached.ok && prevHashes[pathStr] === hash) {
+        setPathValue(stateObj, pathStr, cloneJsonSafe(cached.value));
+        resolvedHashes[pathStr] = hash;
+        continue;
+      }
+
+      const shared = getShared();
+      const sharedHashes = (shared && shared._hatHashes && typeof shared._hatHashes === 'object') ? shared._hatHashes : {};
+      const sharedCached = getPathEntry(shared, pathStr);
+      if (sharedCached.ok && sharedHashes[pathStr] === hash) {
+        setPathValue(stateObj, pathStr, cloneJsonSafe(sharedCached.value));
+        resolvedHashes[pathStr] = hash;
+        continue;
+      }
+
+      // Hash not in our cache yet (e.g. game fetched initial state before our hook ran).
+      // Keep the best available previous copy so overlays stay visible while we fetch once.
+      if (cached.ok) {
+        setPathValue(stateObj, pathStr, cloneJsonSafe(cached.value));
+      } else if (sharedCached.ok) {
+        setPathValue(stateObj, pathStr, cloneJsonSafe(sharedCached.value));
+      }
+      needsFullSync = true;
+    }
+
+    delete stateObj._h;
+    stateObj._hatHashes = resolvedHashes;
+    return { needsFullSync };
+  }
+
+  function requestFullStateSync() {
+    const now = Date.now();
+    if (HAT.fullSyncPending) return;
+    if (now - (HAT.lastFullSyncAt || 0) < 30000) return;
+    if (HAT.pollBackoffStep > 0 && now < HAT.nextPollAllowedAt) return;
+    HAT.lastFullSyncAt = now;
+    HAT.fullSyncPending = true;
+    setTimeout(async () => {
+      try {
+        await pollStateWithCrossTabLock(true);
+      } finally {
+        HAT.fullSyncPending = false;
+      }
+    }, 250);
+  }
+
   function ingestGameState(rawState, source = 'fetch') {
     if (!rawState || typeof rawState !== 'object') return;
     // Some action responses wrap state inside `.state`
     const stateObj = rawState.player ? rawState : (rawState.state && rawState.state.player ? rawState.state : null);
     if (!stateObj) return;
+
+    const { needsFullSync } = rehydrateDeltaState(stateObj, HAT.gameState);
 
     const now = Date.now();
     stateObj._hatFetchedAt = now;
@@ -936,6 +1073,10 @@
 
     if (source !== 'storage') {
       saveJson(STORAGE_KEYS.STATE_CACHE, stateObj);
+    }
+
+    if (needsFullSync && source !== 'poller' && source !== 'storage') {
+      requestFullStateSync();
     }
 
     // Other tabs append to the same histories; start from the shared copy so the last
@@ -1838,14 +1979,14 @@
       }
     });
 
-    // 3. Initial gentle state fetch if we don't have fresh state (< 25s old)
+    // 3. Initial gentle state fetch if we don't have fresh, complete state (< 25s old)
     const cachedAge = HAT.gameState && HAT.gameState._hatFetchedAt ? (Date.now() - HAT.gameState._hatFetchedAt) : Infinity;
-    if (cachedAge > 25000) {
-      setTimeout(() => pollStateWithCrossTabLock(true), 1200);
+    if (cachedAge > 25000 || !isStateComplete(HAT.gameState)) {
+      setTimeout(() => pollStateWithCrossTabLock(true), isStateComplete(HAT.gameState) ? 1200 : 400);
     }
 
-    // 4. 1-second ticker: timer alerts + live countdowns; the cross-tab locked poller
-    //    inside it only actually requests /api/state when the poll window is due.
+    // 4. 1-second ticker: timer alerts + live countdowns + route/overlay safety net;
+    //    the cross-tab locked poller inside it only requests /api/state when due.
     let tickCount = 0;
     setInterval(() => {
       tickCount++;
@@ -1858,6 +1999,11 @@
       }
       updateLiveCountdownsInDOM();
       updateSidebarAttentionMarkers();
+      const curPath = window.location.pathname || '/';
+      if (curPath !== HAT.lastObservedPath || isCurrentPageMissingOverlay()) {
+        HAT.lastObservedPath = curPath;
+        applyPageEnhancements();
+      }
       if (HAT.settings.enableBackgroundPoller) {
         pollStateWithCrossTabLock(false);
       }
@@ -1875,8 +2021,8 @@
       Number(sharedState && sharedState._hatFetchedAt ? sharedState._hatFetchedAt : 0)
     );
 
-    // Skip polling if any tab already received state within (intervalMs - 5s)
-    if (!forceInitial && now - lastFetchedAt < intervalMs - 5000) {
+    // Skip polling if any tab already received complete state within (intervalMs - 5s)
+    if (!forceInitial && isStateComplete(HAT.gameState) && now - lastFetchedAt < intervalMs - 5000) {
       return;
     }
 
@@ -1894,7 +2040,8 @@
       const resp = await rawFetch.call(pageWin, '/api/state', {
         method: 'GET',
         credentials: 'same-origin',
-        headers: { 'Accept': 'application/json' }
+        // X-Meow-Have: - asks the server for a full snapshot with `_h` section hashes
+        headers: { 'Accept': 'application/json', 'X-Meow-Have': '-' }
       });
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
@@ -4668,9 +4815,14 @@
     }
   }
 
-  // Once the player clicks the highlighted gym themselves, stop guiding
+  // Once the player clicks the highlighted gym themselves, stop guiding.
+  // Also refresh the Gym & Stat Advisor when switching active stat buttons.
   document.addEventListener('click', (ev) => {
-    if (HAT.gymGuide && ev.target && ev.target.closest && ev.target.closest('button.co-door.hat-guide-target')) {
+    const target = ev.target && ev.target.closest ? ev.target : null;
+    if (target && target.closest('button.gy-seg-b, button.gy-station')) {
+      setTimeout(enhanceGymPage, 40);
+    }
+    if (HAT.gymGuide && target && target.closest('button.co-door.hat-guide-target')) {
       setTimeout(clearGymGuide, 0);
     } else if (HAT.gymGuide) {
       setTimeout(applyGymGuideHighlight, 250); // e.g. they just opened the hall
@@ -5117,10 +5269,25 @@
    * 9. IN-PAGE DOM ENHANCEMENTS & KEYBOARD NAVIGATION
    * ========================================================================== */
 
+  function isCurrentPageMissingOverlay() {
+    if (HAT.settings.inPageEnhancements === false) return false;
+    const path = window.location.pathname || '/';
+    if (path.startsWith('/cat-tree')) return Boolean(document.querySelector('.gy-wrap, section.gy') && !document.getElementById('hat-gym-banner'));
+    if (path.startsWith('/whiskers')) return Boolean(document.querySelector('.ws-page') && !document.getElementById('hat-whiskers-banner'));
+    if (path.startsWith('/purrse')) return Boolean(document.querySelector('.pu-page') && !document.getElementById('hat-purrse-banner'));
+    if (path.startsWith('/trading')) return Boolean(document.querySelector('.e1, .tx') && !document.getElementById('hat-trading-banner'));
+    if (path.startsWith('/claw-street-ex')) return Boolean(document.querySelector('.sx') && !document.getElementById('hat-stocks-banner'));
+    if (path.startsWith('/crimes')) return Boolean(document.querySelector('.cs-page, .cs') && !document.getElementById('hat-crimes-banner'));
+    if (path.startsWith('/crew')) return Boolean(document.querySelector('.tf') && !document.getElementById('hat-crew-banner'));
+    if (path.startsWith('/cat/')) return Boolean(document.querySelector('.cp.p3, .p3-card, section.cp-deck, .cp-card') && !document.getElementById('hat-profile-dossier'));
+    return false;
+  }
+
   function applyPageEnhancements() {
     ensureSidebarButton();
     if (HAT.settings.inPageEnhancements === false) return;
     const path = window.location.pathname || '/';
+    HAT.lastObservedPath = path;
 
     if (path.startsWith('/cat-tree')) {
       enhanceGymPage();
@@ -5191,6 +5358,8 @@
       banner.id = 'hat-gym-banner';
       banner.className = 'hat-inpage-banner';
       gyPanel.prepend(banner);
+    } else if (banner.parentElement !== gyPanel) {
+      gyPanel.prepend(banner);
     }
 
     const activeSt = info.stats[activeStatKey] || info.stats.strength;
@@ -5203,7 +5372,7 @@
     const unlockLine = gymUnlockHtml(unlock);
     const unlockShort = unlock && unlock.next ? ` · ${escapeHtml(unlock.next.short)} in <b>${fmtNum(unlock.next.toGo)} E</b>` : '';
 
-    banner.innerHTML = `
+    const bannerHtml = `
       ${bannerSummaryHtml(gymSummary + unlockShort)}
       <div class="hat-inpage-head">
         <span class="hat-inpage-title">${CROW_ICONS.mini} SHAT Gym &amp; Stat Advisor · ${escapeHtml(info.currentGym.name)}</span>
@@ -5231,12 +5400,15 @@
         </div>
       ` : ''}
     `;
+    if (banner.dataset.sig !== bannerHtml) {
+      banner.dataset.sig = bannerHtml;
+      banner.innerHTML = bannerHtml;
+      banner.querySelector('#hat-gym-switch-now')?.addEventListener('click', () => {
+        if (activeSt) openGymHallAndHighlight(activeSt.bestGymId);
+      });
+      banner.querySelector('#hat-gym-open-drawer')?.addEventListener('click', () => switchDrawerTab('gym'));
+    }
     applyGymGuideHighlight();
-
-    banner.querySelector('#hat-gym-switch-now')?.addEventListener('click', () => {
-      if (activeSt) openGymHallAndHighlight(activeSt.bestGymId);
-    });
-    banner.querySelector('#hat-gym-open-drawer')?.addEventListener('click', () => switchDrawerTab('gym'));
   }
 
   // 9.2 WHISKERS & CO. SHOP (/whiskers): Quick-Fill Buy Buttons, Cost-Per-Stat & Price Drop Badges
@@ -5400,7 +5572,7 @@
 
   // 9.4 TRADING (/trading): Bazaar & Trading Profit Calculator Banner
   function enhanceTradingPage() {
-    const txRoot = document.querySelector('.tx');
+    const txRoot = document.querySelector('.e1') || document.querySelector('.tx');
     if (!txRoot || document.getElementById('hat-trading-banner')) return;
 
     const banner = document.createElement('div');
@@ -5616,14 +5788,16 @@
 
   // 9.8 PLAYER PROFILE (/cat/<id>): Persistent Player Notes & Custom Tags Widget
   function enhancePlayerProfilePage(force = false) {
-    const cpDeck = document.querySelector('section.cp-deck') || document.querySelector('.cp-card');
+    const p3Root = document.querySelector('.cp.p3');
+    const p3Card = p3Root ? p3Root.querySelector('article.p3-card') : document.querySelector('.p3-card');
+    const cpDeck = p3Card || p3Root || document.querySelector('section.cp-deck') || document.querySelector('.cp-card');
     if (!cpDeck) return;
 
     const match = window.location.pathname.match(/\/cat\/([^/?#]+)/);
     const catId = match ? match[1] : '';
     if (!catId) return;
 
-    const nameEl = document.querySelector('.cp-name h2');
+    const nameEl = document.querySelector('.p3-name h2, .cp-name h2');
     const catName = nameEl ? nameEl.textContent.trim() : `Cat #${catId}`;
     const existing = HAT.playerNotes[catId] || { id: catId, name: catName, tag: 'trusted', note: '' };
 
@@ -5632,7 +5806,11 @@
       box = document.createElement('div');
       box.id = 'hat-profile-dossier';
       box.className = 'hat-inpage-banner';
-      cpDeck.appendChild(box);
+      if (p3Root && p3Card) {
+        p3Card.insertAdjacentElement('afterend', box);
+      } else {
+        cpDeck.appendChild(box);
+      }
     }
 
     const preset = PLAYER_TAG_PRESETS.find(p => p.id === existing.tag) || PLAYER_TAG_PRESETS[0];
@@ -5770,13 +5948,24 @@
     // Observe React SPA DOM updates & URL route changes.
     // Mutations made by Hiss & Tell itself (banners, badges, countdown text) are ignored,
     // otherwise every enhancement pass would re-trigger the observer in an endless loop.
+    // A max-wait cap ensures continuous game activity (chat/animations) can never starve it.
     let debounceTimer = null;
+    let firstMutAt = 0;
+    const scheduleEnhancements = (delay = 150) => {
+      const now = Date.now();
+      if (!firstMutAt) firstMutAt = now;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      const wait = now - firstMutAt >= 450 ? 0 : delay;
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        firstMutAt = 0;
+        applyPageEnhancements();
+      }, wait);
+    };
+
     const observer = new MutationObserver((records) => {
       if (!records.some(isForeignMutation)) return;
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        applyPageEnhancements();
-      }, 180);
+      scheduleEnhancements(150);
     });
 
     const rootEl = document.getElementById('root') || document.body;
@@ -5784,7 +5973,30 @@
       observer.observe(rootEl, { childList: true, subtree: true });
     }
 
-    window.addEventListener('popstate', () => setTimeout(applyPageEnhancements, 100));
+    const onRouteChange = () => {
+      scheduleEnhancements(60);
+      // Code-split pages (Cat Tree, Crimes, Profile) swap out a Suspense fallback once their
+      // JS chunk loads; re-check shortly after navigation as a safety net.
+      setTimeout(applyPageEnhancements, 350);
+    };
+    window.addEventListener('popstate', onRouteChange);
+    for (const method of ['pushState', 'replaceState']) {
+      try {
+        const orig = pageWin.history && pageWin.history[method];
+        if (typeof orig === 'function' && !orig.__hatHooked) {
+          const wrapped = function (...args) {
+            const ret = orig.apply(this, args);
+            try { onRouteChange(); } catch (e) {}
+            return ret;
+          };
+          const exported = typeof exportFunction === 'function' ? exportFunction(wrapped, pageWin) : wrapped;
+          try { exported.__hatHooked = true; } catch (e) { /* non-extensible export */ }
+          pageWin.history[method] = exported;
+        }
+      } catch (e) {
+        // Fallback: the 1s ticker also watches pathname changes
+      }
+    }
   }
 
   if (document.readyState === 'loading') {

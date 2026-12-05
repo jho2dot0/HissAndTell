@@ -184,6 +184,10 @@ If MeowStreets staff ever ask for something to be changed, it will be.
 
 ## 📝 Changelog
 
+**1.1.5**
+- Fixed in-page panels (Gym & Stat Advisor on `/cat-tree`, Crime Readiness on `/crimes`, Stock Perks on `/claw-street-ex`, and Whiskers cost-per-stat badges) disappearing after navigating until you refreshed the page, following MeowStreets' delta state update (`X-Meow-Have` / `_h`) and lazy-loaded pages.
+- Fixed the Trading Profit Calculator on `/trading` and the SHAT Dossier box on player profiles (`/cat/<id>`), which had stopped appearing after layout updates on those pages.
+
 **1.1.4**
 - Fixed the tag dropdown in the SHAT Dossier box on player profiles closing as soon as you opened it. A half-typed note there no longer gets wiped either.
 - The drawer no longer rebuilds itself under an open dropdown or a field you're typing in when fresh game data arrives.
